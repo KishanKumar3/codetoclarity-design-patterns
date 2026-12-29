@@ -45,9 +45,9 @@ static async Task RunConcurrencyBenchmarkAsync()
     const int batchSize = 50;
 
     Console.WriteLine($"CONCURRENCY BENCHMARK: {workerCount} WORKERS POLLING {rowCount:N0} OUTBOX ROWS (BATCH = {batchSize})");
-    Console.WriteLine(new string('-', 88));
-    Console.WriteLine($"{"Query Strategy",-32} {"Total Time",-14} {"Duplicates",-14} {"Throughput (msg/s)"}");
-    Console.WriteLine(new string('-', 88));
+    Console.WriteLine(new string('-', 92));
+    Console.WriteLine($"{"Query Strategy",-30} {"Total Time",-12} {"Deadlocks",-11} {"Duplicates",-12} {"Throughput (msg/s)"}");
+    Console.WriteLine(new string('-', 92));
 
     await RunStrategyAsync(connectionString, workerCount, rowCount, batchSize, "Standard SELECT (No Locks)", "");
     await RunStrategyAsync(connectionString, workerCount, rowCount, batchSize, "SELECT FOR UPDATE (Blocking)", "FOR UPDATE");
@@ -84,6 +84,7 @@ static async Task RunStrategyAsync(
     }
 
     var claimedIds = new ConcurrentBag<Guid>();
+    var deadlocks = 0;
     var sw = Stopwatch.StartNew();
 
     var workers = Enumerable.Range(0, workerCount).Select(async _ =>
@@ -94,47 +95,55 @@ static async Task RunStrategyAsync(
         while (true)
         {
             await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-            var sql = $"""
-                SELECT id
-                FROM outbox_messages
-                WHERE processed_on_utc IS NULL
-                ORDER BY occurred_on_utc ASC
-                LIMIT {batchSize}
-                {lockClause};
-                """;
-
-            var batch = new List<Guid>(batchSize);
-            await using (var cmd = new NpgsqlCommand(sql, conn, tx))
-            await using (var reader = await cmd.ExecuteReaderAsync())
+            try
             {
-                while (await reader.ReadAsync())
+                var sql = $"""
+                    SELECT id
+                    FROM outbox_messages
+                    WHERE processed_on_utc IS NULL
+                    ORDER BY occurred_on_utc ASC
+                    LIMIT {batchSize}
+                    {lockClause};
+                    """;
+
+                var batch = new List<Guid>(batchSize);
+                await using (var cmd = new NpgsqlCommand(sql, conn, tx))
+                await using (var reader = await cmd.ExecuteReaderAsync())
                 {
-                    batch.Add(reader.GetGuid(0));
+                    while (await reader.ReadAsync())
+                    {
+                        batch.Add(reader.GetGuid(0));
+                    }
                 }
-            }
 
-            if (batch.Count == 0)
-            {
+                if (batch.Count == 0)
+                {
+                    await tx.CommitAsync();
+                    break;
+                }
+
+                // Simulate 4ms broker network publish inside the active transaction
+                await Task.Delay(4);
+
+                foreach (var id in batch)
+                {
+                    claimedIds.Add(id);
+                }
+
+                await using (var upd = new NpgsqlCommand(
+                    "UPDATE outbox_messages SET processed_on_utc = NOW() WHERE id = ANY(@Ids);", conn, tx))
+                {
+                    upd.Parameters.AddWithValue("Ids", batch.ToArray());
+                    await upd.ExecuteNonQueryAsync();
+                }
+
                 await tx.CommitAsync();
-                break;
             }
-
-            // Simulate 4ms broker network publish inside the active transaction
-            await Task.Delay(4);
-
-            foreach (var id in batch)
+            catch (PostgresException ex) when (ex.SqlState == "40P01")
             {
-                claimedIds.Add(id);
+                await tx.RollbackAsync();
+                Interlocked.Increment(ref deadlocks);
             }
-
-            await using (var upd = new NpgsqlCommand(
-                "UPDATE outbox_messages SET processed_on_utc = NOW() WHERE id = ANY(@Ids);", conn, tx))
-            {
-                upd.Parameters.AddWithValue("Ids", batch.ToArray());
-                await upd.ExecuteNonQueryAsync();
-            }
-
-            await tx.CommitAsync();
         }
     });
 
@@ -146,5 +155,5 @@ static async Task RunStrategyAsync(
     var duplicates = totalClaimed - uniqueClaimed;
     var throughput = uniqueClaimed / Math.Max(0.001, sw.Elapsed.TotalSeconds);
 
-    Console.WriteLine($"{label,-32} {sw.ElapsedMilliseconds,6} ms      {duplicates,6}         {throughput,9:N0} msg/s");
+    Console.WriteLine($"{label,-30} {sw.ElapsedMilliseconds,7} ms   {deadlocks,6}      {duplicates,7}      {throughput,9:N0} msg/s");
 }
