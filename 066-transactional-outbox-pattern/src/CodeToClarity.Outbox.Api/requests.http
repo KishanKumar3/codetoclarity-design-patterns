@@ -1,0 +1,14 @@
+@host = http://localhost:5000
+
+### 1. Create an order (atomically persists order + outbox_messages row)
+POST {{host}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "11111111-1111-1111-1111-111111111111",
+  "totalAmount": 249.50
+}
+
+### 2. Inspect unprocessed outbox messages
+GET {{host}}/api/outbox/pending
+Accept: application/json

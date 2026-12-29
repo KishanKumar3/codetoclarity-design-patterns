@@ -1,0 +1,6 @@
+# Format: <label>|<display-prompt>|<shell-command>
+pg-up|docker compose up -d --quiet-pull --wait|docker compose up -d --quiet-pull --wait
+build|dotnet build -c Release --nologo|dotnet build -c Release --nologo
+tests|dotnet test -c Release --no-build --nologo|dotnet test -c Release --no-build --nologo --tl:off --logger "console;verbosity=normal"
+skip-locked-demo|dotnet run --project src/CodeToClarity.Outbox.Benchmarks -c Release -- --skip-locked-demo|dotnet run --project src/CodeToClarity.Outbox.Benchmarks -c Release --no-build -- --skip-locked-demo
+benchmarks|dotnet run --project src/CodeToClarity.Outbox.Benchmarks -c Release -- --summary|dotnet run --project src/CodeToClarity.Outbox.Benchmarks -c Release --no-build -- --summary
