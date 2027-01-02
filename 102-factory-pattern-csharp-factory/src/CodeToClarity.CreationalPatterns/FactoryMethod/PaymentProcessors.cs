@@ -10,8 +10,13 @@ public interface IPaymentProcessor
 public class StripePaymentProcessor : IPaymentProcessor
 {
     private readonly string _apiKey;
+    private readonly int _timeoutSeconds;
 
-    public StripePaymentProcessor(string apiKey) => _apiKey = apiKey;
+    public StripePaymentProcessor(string apiKey, int timeoutSeconds = 30)
+    {
+        _apiKey = apiKey;
+        _timeoutSeconds = timeoutSeconds;
+    }
 
     public Task<PaymentResult> ProcessPaymentAsync(decimal amount, string currency, CancellationToken ct = default)
     {

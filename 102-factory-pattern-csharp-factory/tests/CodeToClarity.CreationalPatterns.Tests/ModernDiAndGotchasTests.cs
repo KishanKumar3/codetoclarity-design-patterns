@@ -76,12 +76,16 @@ public class ModernDiAndGotchasTests
         services.AddScoped<ScopedAuditContext>();
         services.AddSingleton<CaptivePaymentGatewayFactory>();
 
-        Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<AggregateException>(() =>
             services.BuildServiceProvider(new ServiceProviderOptions
             {
                 ValidateScopes = true,
                 ValidateOnBuild = true
             }));
+
+        Assert.Contains(
+            ex.InnerExceptions,
+            inner => inner is InvalidOperationException && inner.Message.Contains("Cannot consume scoped service"));
     }
 
     [Fact]
